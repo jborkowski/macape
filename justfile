@@ -7,7 +7,7 @@ test:
     swift test
 
 lint:
-    swiftformat Sources Tests
+    swiftformat --trailingcommas never Sources Tests
     swiftlint lint --quiet Sources Tests
 
 build:

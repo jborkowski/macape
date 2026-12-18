@@ -21,6 +21,7 @@ Open **Macape** once and grant Accessibility permission when prompted.
 - **Quit Macape** / **Kill Macape** — stop and exit the background app
 - **Open Macape Config** — create (if missing) and open `~/.config/macape/macape.conf`
 - **Toggle Macape Login** — toggle Open at Login
+- **Macape Status** — check active state or config errors
 
 ## Configuration (`~/.config/macape/macape.conf`)
 

@@ -62,6 +62,16 @@ struct ToggleMacapeLoginIntent: AppIntent {
     }
 }
 
+struct MacapeStatusIntent: AppIntent {
+    static let title: LocalizedStringResource = "Macape Status"
+    static let openAppWhenRun = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        .result(dialog: IntentDialog(stringLiteral: MacapeApp.shared.statusSummary()))
+    }
+}
+
 struct MacapeShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -99,6 +109,12 @@ struct MacapeShortcuts: AppShortcutsProvider {
             phrases: ["Toggle \(.applicationName) Login"],
             shortTitle: "Open at Login",
             systemImageName: "person.badge.key"
+        )
+        AppShortcut(
+            intent: MacapeStatusIntent(),
+            phrases: ["\(.applicationName) Status"],
+            shortTitle: "Status",
+            systemImageName: "info.circle"
         )
     }
 }

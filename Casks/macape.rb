@@ -18,6 +18,6 @@ cask "macape" do
        (System Settings -> Privacy & Security -> Accessibility).
     2. Control Macape from Spotlight (Cmd+Space):
        Start Macape, Stop Macape, Restart Macape, Quit Macape,
-       Open Macape Config, Toggle Macape Login.
+       Open Macape Config, Toggle Macape Login, Macape Status.
   EOS
 end

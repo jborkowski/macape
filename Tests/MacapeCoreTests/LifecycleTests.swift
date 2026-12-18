@@ -146,6 +146,15 @@ final class LifecycleTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try "hold_timeout_ms = 300\n".write(toFile: configPath, atomically: true, encoding: .utf8)
         host.restart()
+        XCTAssertTrue(host.configErrors.isEmpty)
+
+        try "invalid_key = bogus\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        host.restart()
+        XCTAssertFalse(host.configErrors.isEmpty)
+
+        try "hold_timeout_ms = 220\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        host.restart()
+        XCTAssertTrue(host.configErrors.isEmpty)
 
         let afterRestart = await iterator.next()
         let status = try XCTUnwrap(afterRestart)

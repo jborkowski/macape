@@ -67,7 +67,18 @@ final class MacapeApp: NSObject, NSApplicationDelegate {
     func restartRemapping() -> String {
         guard started else { return startRemapping() }
         host.restart()
+        if let error = host.configErrors.first { return "Restarted with config error: \(error)" }
         return "Macape restarted"
+    }
+
+    func statusSummary() -> String {
+        if let error = host.configErrors.first { return "Config error: \(error)" }
+        let state = host.currentStatus
+        if !state.accessibilityTrusted { return "Waiting for Accessibility permission" }
+        if state.pausedByPanic { return "Paused (Emergency Stop)" }
+        if state.starting || (state.enabled && !state.tapAvailable) { return "Reconnecting…" }
+        if state.secureInputActive { return "Paused (Secure Input)" }
+        return state.enabled ? "Active" : "Paused"
     }
 
     func quitApp() {

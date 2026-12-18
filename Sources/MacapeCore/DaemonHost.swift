@@ -51,6 +51,7 @@ public final class DaemonHost {
 
     public let configPath: String
     public let statusUpdates: AsyncStream<EngineStatus>
+    public private(set) var configErrors: [String] = []
 
     private let lockPath: String
     private let retryBaseDelay: Duration
@@ -90,7 +91,9 @@ public final class DaemonHost {
             throw DaemonHostError.alreadyRunning(lockPath)
         }
         lock = acquired
-        config = Config.load(from: configPath).config
+        let loaded = Config.load(from: configPath)
+        config = loaded.config
+        configErrors = loaded.errors
         Poster.refreshLayout()
         installLifecycleObservers()
         installConfigWatcher()
@@ -126,7 +129,9 @@ public final class DaemonHost {
         retryTask?.cancel(); retryTask = nil
         pauses.removeAll()
         engine?.stop(); engine = nil
-        config = Config.load(from: configPath).config
+        let loaded = Config.load(from: configPath)
+        config = loaded.config
+        configErrors = loaded.errors
         Poster.refreshLayout()
         if !tryStartEngine() {
             statusContinuation.yield(currentStatus)
@@ -188,7 +193,9 @@ public final class DaemonHost {
             guard let self, self.lock != nil else { return }
             let result = Config.load(from: self.configPath)
             // Atomic saves can briefly leave the path missing or incomplete.
-            guard result.loaded, result.errors.isEmpty, result.config != self.config else { return }
+            guard result.loaded else { return }
+            self.configErrors = result.errors
+            guard result.errors.isEmpty, result.config != self.config else { return }
             self.config = result.config
             self.engine?.applyConfig(result.config)
         }
