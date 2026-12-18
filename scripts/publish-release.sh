@@ -89,6 +89,7 @@ case "$ARCH" in
 esac
 
 PKG_NAME="macape-${TAG}-darwin-${ARCH_SLUG}"
+APP_ZIP_NAME="Macape-${TAG}-darwin-${ARCH_SLUG}.zip"
 DIST_DIR="$ROOT/dist"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/macape-release.XXXXXX")"
 PKG_ROOT="$STAGING/$PKG_NAME"
@@ -106,6 +107,7 @@ require_cmd() {
 }
 
 require_cmd swift
+require_cmd just
 require_cmd gh
 require_cmd tar
 require_cmd shasum
@@ -180,9 +182,21 @@ tar -C "$STAGING" -czf "$ARCHIVE" "$PKG_NAME"
   shasum -a 256 "$(basename "$ARCHIVE")" > "$(basename "$CHECKSUM_FILE")"
 )
 
+echo "==> Building Macape.app"
+just app-pack "$TAG"
+
+APP_ZIP="$DIST_DIR/$APP_ZIP_NAME"
+APP_CHECKSUM="${APP_ZIP}.sha256"
+rm -f "$APP_ZIP" "$APP_CHECKSUM"
+ditto -c -k --keepParent "$DIST_DIR/Macape.app" "$APP_ZIP"
+(
+  cd "$DIST_DIR"
+  shasum -a 256 "$(basename "$APP_ZIP")" > "$(basename "$APP_CHECKSUM")"
+)
+
 echo "==> Artifact"
-ls -lh "$ARCHIVE"
-cat "$CHECKSUM_FILE"
+ls -lh "$ARCHIVE" "$APP_ZIP"
+cat "$CHECKSUM_FILE" "$APP_CHECKSUM"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "==> Dry run complete (not uploading)"
@@ -214,6 +228,6 @@ if ! gh release view "$TAG" >/dev/null 2>&1; then
 fi
 
 echo "==> Uploading assets to ${TAG}"
-gh release upload "$TAG" "$ARCHIVE" "$CHECKSUM_FILE" --clobber
+gh release upload "$TAG" "$ARCHIVE" "$CHECKSUM_FILE" "$APP_ZIP" "$APP_CHECKSUM" --clobber
 
 echo "==> Done: https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/releases/tag/${TAG}"

@@ -8,19 +8,29 @@ struct MacapeBarApp {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusController: StatusController?
+    private var terminationSignals: [DispatchSourceSignal] = []
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    func applicationDidFinishLaunching(_: Notification) {
+        // Service managers send SIGTERM; use the same release path as Quit.
+        for number in [SIGINT, SIGTERM] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { NSApplication.shared.terminate(nil) }
+            terminationSignals.append(source)
+            source.resume()
+        }
         statusController = StatusController()
         statusController?.start()
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    func applicationWillTerminate(_: Notification) {
         statusController?.stop()
+        terminationSignals.forEach { $0.cancel() }
     }
 }

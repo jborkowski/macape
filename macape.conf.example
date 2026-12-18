@@ -1,13 +1,15 @@
-# macape — home-row modifiers config
+# macape — QMK-style home-row modifiers for macOS
 # Copy to ~/.config/macape/macape.conf and edit to taste.
 
-hold_timeout_ms = 200
+hold_timeout_ms = 220
+prior_idle_ms = 150
+quick_tap_ms = 150
+chordal_hold = true
 max_modifier_hold_ms = 10000
 
 # Per-key override: key = modifier [hold_ms]
-# keycap = modifier
-#   modifiers: lcmd rcmd lalt ralt lctl rctl lsft rsft
-#              (also: cmd, alt, opt, ctl, ctrl, sft, shift, command, option, control)
+# Modifiers keep distinct left/right masks:
+#   lcmd rcmd lalt ralt lctl rctl lsft rsft
 A = lcmd
 S = lalt
 D = lctl
@@ -17,7 +19,7 @@ K = rctl
 L = ralt
 ; = rcmd
 
-# Optional arrow layer: hold space, press j/k/l/; for arrows
+# Arrow layer: hold space, press j/k/l/; for arrows
 [layer space]
 hold = space
 j = left
@@ -25,7 +27,7 @@ k = down
 l = up
 ; = right
 
-# Optional one-way key swaps (instant remap)
+# One-way key swaps (instant remap)
 [swap]
 caps_lock = escape
 right_command = left_control

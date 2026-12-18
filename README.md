@@ -1,53 +1,45 @@
 # macape
 
-Reliable home-row modifiers for macOS, in user space.
+QMK-grade home-row modifiers for macOS, in user space.
 
-`A S D F J K L ;` act as **Cmd / Opt / Ctrl / Shift** when held, and as their normal letters when tapped. No kext, no DriverKit, no Karabiner — just a small Swift daemon talking to `CGEventTap` with Accessibility permission.
+`A S D F J K L ;` act as **Cmd / Opt / Ctrl / Shift** when held, and as normal letters when tapped. No kext, no DriverKit, no Karabiner — a minimal Swift daemon using `CGEventTap` with real `flagsChanged` modifier masks and Accessibility permission.
 
-## Install (Homebrew)
+## Install
+
+### Macape.app (Recommended — Homebrew Cask)
+
+Single-process menu-bar app: open `Macape.app`, grant Accessibility once (kept across upgrades when signed), and optionally toggle **Open at Login** (`SMAppService.mainApp`):
+
+```bash
+brew tap jborkowski/macape https://github.com/jborkowski/macape.git
+brew install --cask jborkowski/macape/macape
+```
+
+### CLI only (Homebrew Formula)
 
 ```bash
 brew tap jborkowski/macape https://github.com/jborkowski/macape.git
 brew install --HEAD jborkowski/macape/macape
+brew services start jborkowski/macape/macape
 ```
 
-First-install setup:
+Grant Accessibility once in **System Settings → Privacy & Security → Accessibility**, and copy the example config:
 
 ```bash
 mkdir -p ~/.config/macape
 cp "$(brew --prefix)/etc/macape/macape.conf.example" ~/.config/macape/macape.conf
-brew services start jborkowski/macape/macape
 ```
 
-### Granting Accessibility
-
-macape needs Accessibility permission to intercept key events. Grant it once:
-
-1. Open **System Settings → Privacy & Security → Accessibility**.
-2. Add `$(brew --prefix)/opt/macape/bin/macape`.
-3. `brew services restart jborkowski/macape/macape`.
-
-Logs live at `$(brew --prefix)/var/log/macape.log`.
-
-### Optional: Menu bar controller
-
-`macape-bar` is a separate menu-bar app that talks to the daemon over a local unix socket. Install it if you want a GUI to enable/disable remapping, release stuck keys, reload config, and view live metrics.
-
-```bash
-brew install --HEAD jborkowski/macape/macape-bar
-brew services start jborkowski/macape/macape-bar
-```
-
-## Configuration
-
-Config file: `~/.config/macape/macape.conf` (INI-ish, `#` for comments).
+## Configuration (`~/.config/macape/macape.conf`)
 
 ```ini
-hold_timeout_ms = 200
+hold_timeout_ms = 220
+prior_idle_ms = 150
+quick_tap_ms = 150
+chordal_hold = true
 max_modifier_hold_ms = 10000
 
-# Per-key override: key = modifier [hold_ms]
-A = lcmd 180
+A = lcmd
 S = lalt
 D = lctl
 F = lsft
@@ -63,75 +55,36 @@ k = down
 l = up
 ; = right
 
-# Optional one-way key swaps (instant remap, no hold/tap delay)
 [swap]
 caps_lock = escape
 right_command = left_control
 ```
 
-**Modifier names** (case-insensitive): `lcmd rcmd cmd command lmet rmet`, `lalt ralt alt option opt`, `lctl rctl ctl ctrl control`, `lsft rsft sft shift`. Left/right is accepted but currently collapsed to the same flag mask — apps that distinguish sides won't see the difference.
+- **QMK Tap-Hold rules:**
+  - **Flow Tap (`prior_idle_ms`):** recent typing protects fast nested rolls from becoming shortcuts, except for Shift. It no longer prevents a deliberate hold from reaching its timeout.
+  - **Permissive Hold:** fast opposite-hand chords (`;↓ c↓ c↑ ;↑` in 90 ms) promote immediately when the chorded key releases.
+  - **Chordal Hold (`chordal_hold = true`):** same-hand rolls (`a↓ e↓` or `a↓ s↓ s↑ a↑`) settle as taps instead of firing accidental modifiers. Same-hand shortcuts still activate when held past `hold_timeout_ms` (or use the opposite-hand modifier).
+  - **Quick-Tap (`quick_tap_ms`):** tapping and holding a home-row key or Space within `150 ms` auto-repeats the tap key.
+- **Real left/right modifiers & mouse chords:** `lcmd` and `rcmd` emit distinct `flagsChanged` events with device-side masks, enabling `Cmd+Click`, `Opt+Drag`, `Cmd+Hover`, and `Cmd+Space` (Spotlight).
+- **Space layer:** Space shares the ordered tap-hold queue, so `" the"` never transposes to `"t "`, `" just"` never fires Left Arrow, and held virtual modifiers compose onto layer arrows (`F+Space+J` = `Shift+Left`).
 
-**Keycaps:** any letter `a–z`, plus `;` `'` `,` `.` `/` `[` `]` `\` `-` `=` `` ` ``, arrow aliases `left right up down`, and special keys `escape esc caps_lock tab return delete backspace left_command right_command left_control right_control left_option right_option left_shift right_shift fn`.
+## Reliability & Safety
 
-**Swaps:** add a `[swap]` section for instant one-way remaps (`source = target`). These run before home-row and layer logic — useful for `caps_lock = escape` or `right_command = left_control`. Swaps are not mutual; pressing the target key is unchanged.
-
-If the config file is missing, the built-in defaults above apply.
-
-## How it works
-
-When you press a home-row key, macape doesn't commit yet — it parks the event in a deferred buffer. Hold/tap timing uses **hardware event timestamps** (`CGEvent.timestamp` in the mach-absolute clock domain), not callback wall time, so the configured `hold_timeout_ms` boundary is accurate regardless of OS delivery latency.
-
-Each pending key gets a **deadline** (`press time + hold_timeout_ms`). A one-shot timer fires at that deadline for isolated holds; every subsequent key event also advances the clock first. Two outcomes:
-
-- **You release the key before the deadline** → it was a tap. The letter is replayed (with its original timestamp), followed by anything that piled up in the buffer.
-- **You keep holding past the deadline** → it's promoted to a modifier. The buffer is flushed with the modifier flag applied, and subsequent keys are flagged in-flight until release.
-
-If you're already physically holding a real modifier (Cmd, Opt, Ctrl, Shift), macape gets out of the way so shortcuts like Cmd+A still work.
-
-Hold **Space** and press `j/k/l/;` to emit arrow keys (configurable via `[layer space]`). While Space is held the layer always wins, so those keys never act as letters or home-row modifiers. The emitted arrows carry only real physical modifiers — synthetic home-row modifier flags are stripped, so a home-row Cmd won't turn into Cmd+Arrow; hold a real Cmd if you want Cmd+Arrow. Layer arrows use only real physical modifiers (Cmd/Opt/Ctrl/Shift you are actually holding), not synthetic home-row modifier flags — so `A(cmd)+space+j` becomes Left, not Cmd+Left; use a real Cmd for cmd+arrow.
-
-## Stuck key recovery
-
-macape watches for desync between its internal state and the OS keyboard state (lost key-ups, modifiers held past `max_modifier_hold_ms`, etc.). When detected, it force-releases modifiers and emits a `stuck` event. You can also trigger recovery manually via IPC `clearStuck`.
-
-On **system wake** (lid open, resume from sleep), macape resets all virtual modifier/buffer state and re-enables the event tap — key-up events are often lost across sleep, and hold/tap clocks (`mach_absolute_time`) pause while asleep so stale timers must not fire on wake.
-
-## IPC control
-
-The daemon listens on `~/.config/macape/macape.sock` (newline-delimited JSON). Commands: `enable`, `disable`, `toggle`, `status`, `reload`, `metrics`, `clearStuck`.
-
-```bash
-macape --stats
-```
+- **Event-driven input:** the tap thread sleeps when idle. One reusable timer handles key deadlines, release checks while synthetic input is held, and recovery after tap failures. No periodic permission checks while healthy.
+- **Sleep and battery:** suspend the tap on lock, display sleep, system sleep, or fast user switching. Resume only after all active pause reasons have cleared.
+- **Physical-key binding cache** ensures key-up always releases the exact binding activated on key-down.
+- **Automatic release & recovery** on system sleep/wake, display sleep/wake, screen lock/unlock, Fast User Switching, Secure Event Input (password prompts / 1Password / `sudo`), `tapDisabledByTimeout`, and `SIGINT`/`SIGTERM`.
+- **Emergency stop:** press `Backspace + Escape + Return` together to release all virtual keys and stop remapping. **Resume** appears in the menu only after an emergency stop.
+- **Single-instance lock** (`~/.config/macape/macape.lock`) prevents duplicate daemons from fighting.
+- **Auto-reloading config:** saving `~/.config/macape/macape.conf` applies changes immediately.
 
 ## Build from source
 
 ```bash
-swift build -c release
-.build/release/macape -c ./macape.conf.example
+just test
+just app
+just install
 ```
-
-To also build the optional menu-bar controller:
-
-```bash
-swift build -c release --product macape-bar
-.build/release/macape-bar
-```
-
-Optional flags:
-
-- `-c <path>` — use a custom config file (overrides `~/.config/macape/macape.conf`).
-- `--stats` — print daemon status/metrics over IPC.
-- `-h`, `--help` — usage.
-
-## Caveats
-
-> macape-bar is entirely optional — the daemon runs standalone without it.
-
-- **Tap latency:** every home-row keypress is delayed until released or until `hold_timeout_ms` elapses. Typical typing taps are < 100 ms, so most people don't notice. If you do, lower `hold_timeout_ms` (say 150 ms) or tune per-key.
-- **Accessibility is per-binary.** If you reinstall macape into a different path, re-grant.
-- **No left/right distinction yet.** Both `lcmd` and `rcmd` produce the same flag bits — fine for shortcuts, irrelevant for apps that care about handedness.
-- **Event taps can be disabled by macOS** if a callback takes too long. macape re-enables them automatically, resets state, and logs the event.
 
 ## License
 
