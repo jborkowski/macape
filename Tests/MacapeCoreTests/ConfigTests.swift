@@ -2,77 +2,98 @@
 import XCTest
 
 final class ConfigTests: XCTestCase {
-    func testPerKeyHoldTimeoutAndLeftRightModifiers() throws {
-        let path = NSTemporaryDirectory() + "macape-test.conf"
+    func testPerKeyHoldTimeoutAndInlineComments() throws {
+        let path = NSTemporaryDirectory() + "macape-test-\(UUID().uuidString).conf"
+        defer { try? FileManager.default.removeItem(atPath: path) }
         let text = """
-        hold_timeout_ms = 220
-        A = lcmd 150
-        S = lalt 180 160
+        hold_timeout_ms = 220 # base hold
+        A = lcmd 150 # left cmd
+        S = lalt 180
         ; = rcmd
         """
         try text.write(toFile: path, atomically: true, encoding: .utf8)
-        let (config, loaded, errors) = Config.load(from: path)
-        XCTAssertTrue(loaded)
-        XCTAssertEqual(errors.count, 1)
-        XCTAssertTrue(errors[0].contains("tap timeout is deprecated"))
-        XCTAssertEqual(config.mappings[0].modifier, .leftCommand)
-        XCTAssertEqual(config.holdTimeout(for: config.mappings[0]), 150)
-        XCTAssertEqual(config.mappings[1].modifier, .leftOption)
-        XCTAssertEqual(config.holdTimeout(for: config.mappings[1]), 180)
-        XCTAssertEqual(config.mappings[2].modifier, .rightCommand)
+        let res = Config.load(from: path)
+        XCTAssertTrue(res.loaded)
+        XCTAssertTrue(res.errors.isEmpty)
+        XCTAssertEqual(res.config.mappings[0].modifier, .leftCommand)
+        XCTAssertEqual(res.config.holdTimeout(for: res.config.mappings[0]), 150)
+        XCTAssertEqual(res.config.mappings[1].modifier, .leftOption)
+        XCTAssertEqual(res.config.holdTimeout(for: res.config.mappings[1]), 180)
+        XCTAssertEqual(res.config.mappings[2].modifier, .rightCommand)
     }
 
-    func testQmkOptionsAndDeprecations() throws {
-        let path = NSTemporaryDirectory() + "macape-qmk.conf"
+    func testOptionsAndInlineComments() throws {
+        let path = NSTemporaryDirectory() + "macape-opts-\(UUID().uuidString).conf"
+        defer { try? FileManager.default.removeItem(atPath: path) }
         let text = """
-        hold_timeout_ms = 240
+        hold_timeout_ms = 240 # fast
         prior_idle_ms = 0
         quick_tap_ms = 120
         chordal_hold = false
-        tcp_port = 9999
-        tap_timeout_ms = 100
+        max_modifier_hold_ms = 5000
         """
         try text.write(toFile: path, atomically: true, encoding: .utf8)
-        let (config, loaded, errors) = Config.load(from: path)
-        XCTAssertTrue(loaded)
-        XCTAssertEqual(config.holdTimeoutMs, 240)
-        XCTAssertEqual(config.priorIdleMs, 0)
-        XCTAssertEqual(config.quickTapMs, 120)
-        XCTAssertFalse(config.chordalHold)
-        XCTAssertEqual(errors.count, 2)
-        XCTAssertTrue(errors.contains { $0.contains("tcp_port") })
-        XCTAssertTrue(errors.contains { $0.contains("tap_timeout_ms") })
+        let res = Config.load(from: path)
+        XCTAssertTrue(res.loaded)
+        XCTAssertTrue(res.errors.isEmpty)
+        XCTAssertEqual(res.config.holdTimeoutMs, 240)
+        XCTAssertEqual(res.config.priorIdleMs, 0)
+        XCTAssertEqual(res.config.quickTapMs, 120)
+        XCTAssertFalse(res.config.chordalHold)
+        XCTAssertEqual(res.config.maxModifierHoldMs, 5000)
     }
 
-    func testLayerSection() throws {
-        let path = NSTemporaryDirectory() + "macape-layer.conf"
-        let text = """
+    func testLayerSectionReplacesDefaultsAndEmptyDisables() throws {
+        let customPath = NSTemporaryDirectory() + "macape-layer-\(UUID().uuidString).conf"
+        let emptyPath = NSTemporaryDirectory() + "macape-nolayer-\(UUID().uuidString).conf"
+        defer {
+            try? FileManager.default.removeItem(atPath: customPath)
+            try? FileManager.default.removeItem(atPath: emptyPath)
+        }
+        try """
         [layer space]
         hold = space
-        j = left
-        k = down
-        l = up
-        ; = right
-        """
-        try text.write(toFile: path, atomically: true, encoding: .utf8)
-        let (config, _, _) = Config.load(from: path)
-        XCTAssertEqual(config.layer.holdKeyCode, 49)
-        XCTAssertEqual(config.layer.mappings[38], 123)
-        XCTAssertEqual(config.layer.mappings[40], 125)
+        h = left
+        """.write(toFile: customPath, atomically: true, encoding: .utf8)
+        let custom = Config.load(from: customPath).config
+        XCTAssertTrue(custom.layer.enabled)
+        XCTAssertEqual(custom.layer.holdKeyCode, 49)
+        XCTAssertEqual(custom.layer.mappings, [0x04: 123])
+
+        try "[layer]\n".write(toFile: emptyPath, atomically: true, encoding: .utf8)
+        let disabled = Config.load(from: emptyPath).config
+        XCTAssertFalse(disabled.layer.enabled)
+        XCTAssertTrue(disabled.layer.mappings.isEmpty)
     }
 
     func testSwapSection() throws {
-        let path = NSTemporaryDirectory() + "macape-swap.conf"
-        let text = """
+        let path = NSTemporaryDirectory() + "macape-swap-\(UUID().uuidString).conf"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try """
         [swap]
         caps_lock = escape
         right_command = left_control
-        """
-        try text.write(toFile: path, atomically: true, encoding: .utf8)
-        let (config, loaded, errors) = Config.load(from: path)
-        XCTAssertTrue(loaded)
-        XCTAssertTrue(errors.isEmpty)
-        XCTAssertEqual(config.swaps.mappings[57], 53)
-        XCTAssertEqual(config.swaps.mappings[54], 59)
+        """.write(toFile: path, atomically: true, encoding: .utf8)
+        let res = Config.load(from: path)
+        XCTAssertTrue(res.loaded)
+        XCTAssertTrue(res.errors.isEmpty)
+        XCTAssertEqual(res.config.swaps.mappings[57], 53)
+        XCTAssertEqual(res.config.swaps.mappings[54], 59)
+    }
+
+    func testDefaultsRenderRoundTripsAndEnsureFilePreservesExisting() throws {
+        let dir = NSTemporaryDirectory() + "macape-ensure-\(UUID().uuidString)"
+        let path = dir + "/macape.conf"
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+
+        Config.ensureFile(at: path)
+        let rendered = Config.load(from: path)
+        XCTAssertTrue(rendered.loaded)
+        XCTAssertTrue(rendered.errors.isEmpty)
+        XCTAssertEqual(rendered.config, Config.defaults)
+
+        try "hold_timeout_ms = 300\n".write(toFile: path, atomically: true, encoding: .utf8)
+        Config.ensureFile(at: path)
+        XCTAssertEqual(Config.load(from: path).config.holdTimeoutMs, 300)
     }
 }

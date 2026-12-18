@@ -66,6 +66,11 @@ public struct Resolver: Sendable {
         let deadlineMach: UInt64
         let protectRoll: Bool
         let physicalModifiers: Set<Modifier>
+
+        var isTextModifier: Bool {
+            guard case let .modifier(mod) = hold else { return false }
+            return mod.isTextModifier
+        }
     }
 
     public var keymap: Keymap
@@ -215,10 +220,9 @@ public struct Resolver: Sendable {
             case let .layer(id):
                 // Pressing a non-layer key cannot turn a space into navigation.
                 roll = keymap.layers[id]?[event.keyCode] == nil
-            case let .modifier(mod):
-                // Preserve deliberate Shift chords, including Shift+1 and Shift+/.
+            case .modifier:
                 let sameHand = Keymap.hand(for: event.keyCode).isSameHand(as: Keymap.hand(for: pending.code))
-                roll = !mod.isShift && config.chordalHold && sameHand
+                roll = !pending.isTextModifier && config.chordalHold && sameHand
                     && !keymap.binding(for: event.keyCode, activeLayers: activeLayers).isTapHold
             }
             if roll && queue.isEmpty {
@@ -234,7 +238,7 @@ public struct Resolver: Sendable {
         if queue.contains(where: { $0.down && $0.keyCode == event.keyCode }) {
             queue.append(event)
             let sameHand = Keymap.hand(for: event.keyCode).isSameHand(as: Keymap.hand(for: pending.code))
-            if enforcesChordalHold(pending.hold) && (pending.protectRoll || (config.chordalHold && sameHand)) {
+            if !pending.isTextModifier && (pending.protectRoll || (config.chordalHold && sameHand)) {
                 settleAsTap(pending, releaseMach: event.machTime, keyStillDown: true, actions: &actions)
             } else {
                 settleAsHold(pending, at: event.machTime, actions: &actions)
@@ -362,18 +366,10 @@ public struct Resolver: Sendable {
         }
     }
 
-    private func enforcesChordalHold(_ hold: HoldAction) -> Bool {
-        if case let .modifier(mod) = hold, mod.isShift { return false }
-        return true
-    }
-
     private func shouldBypassTapHold(hold: HoldAction, event: KeyEvent) -> Bool {
         switch hold {
         case .modifier:
-            // A letter under Shift or Option must stay a letter through repeats.
-            return !event.physicalModifiers.isEmpty || activeModifiers.contains {
-                $0.isShift || $0 == .leftOption || $0 == .rightOption
-            }
+            return !event.physicalModifiers.isEmpty || activeModifiers.contains(where: \.isTextModifier)
         case .layer:
             return event.physicalModifiers.contains { !$0.isShift }
         }

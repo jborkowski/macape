@@ -9,16 +9,11 @@ public enum MacapePaths {
         (NSHomeDirectory() as NSString).appendingPathComponent(".config/macape")
     }
 
-    public static var lockPath: String {
-        (configDirectory as NSString).appendingPathComponent("macape.lock")
-    }
-
-    public static var defaultConfigPath: String {
-        (configDirectory as NSString).appendingPathComponent("macape.conf")
-    }
+    public static var lockPath: String { (configDirectory as NSString).appendingPathComponent("macape.lock") }
+    public static var defaultConfigPath: String { (configDirectory as NSString).appendingPathComponent("macape.conf") }
 }
 
-public final class SingleInstanceLock: @unchecked Sendable {
+public final class SingleInstanceLock {
     private var fileDescriptor: Int32
 
     public init?(path: String = MacapePaths.lockPath) {
@@ -26,10 +21,7 @@ public final class SingleInstanceLock: @unchecked Sendable {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let desc = open(path, O_CREAT | O_RDWR, 0o600)
         guard desc >= 0 else { return nil }
-        if flock(desc, LOCK_EX | LOCK_NB) != 0 {
-            close(desc)
-            return nil
-        }
+        if flock(desc, LOCK_EX | LOCK_NB) != 0 { close(desc); return nil }
         fileDescriptor = desc
     }
 
@@ -40,9 +32,7 @@ public final class SingleInstanceLock: @unchecked Sendable {
         fileDescriptor = -1
     }
 
-    deinit {
-        release()
-    }
+    deinit { release() }
 }
 
 public enum DaemonHostError: Error, LocalizedError {
@@ -50,127 +40,138 @@ public enum DaemonHostError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case let .alreadyRunning(path):
-            "another instance is already running (lock: \(path))"
+        case let .alreadyRunning(path): "another instance is already running (lock: \(path))"
         }
     }
 }
 
 @MainActor
 public final class DaemonHost {
+    private enum PauseReason: Sendable { case sleep, display, session, lock }
+
     public let configPath: String
+    public let statusUpdates: AsyncStream<EngineStatus>
+
+    private let lockPath: String
+    private let retryBaseDelay: Duration
+    private let trustCheck: @Sendable () -> Bool
+    private let statusContinuation: AsyncStream<EngineStatus>.Continuation
+
     private var config = Config.defaults
     private var lock: SingleInstanceLock?
     private var engine: Engine?
-    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-    private var retryTimer: DispatchSourceTimer?
+    private var retryTask: Task<Void, Never>?
+    private var lifecycleTasks: [Task<Void, Never>] = []
     private var configWatchSource: DispatchSourceFileSystemObject?
-    private var retrySeconds = 1
-    private enum PauseReason { case sleep, display, session, lock }
     private var pauses: Set<PauseReason> = []
 
-    public var onStatusChange: (@Sendable (EngineStatus) -> Void)?
+    public convenience init(configPath: String = MacapePaths.defaultConfigPath) {
+        self.init(configPath: configPath, lockPath: MacapePaths.lockPath)
+    }
 
-    public init(configPath: String = MacapePaths.defaultConfigPath) {
+    init(
+        configPath: String = MacapePaths.defaultConfigPath,
+        lockPath: String = MacapePaths.lockPath,
+        retryBaseDelay: Duration = .seconds(1),
+        trustCheck: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() }
+    ) {
         self.configPath = configPath
+        self.lockPath = lockPath
+        self.retryBaseDelay = retryBaseDelay
+        self.trustCheck = trustCheck
+        (statusUpdates, statusContinuation) = AsyncStream.makeStream(
+            of: EngineStatus.self,
+            bufferingPolicy: .bufferingNewest(1)
+        )
     }
 
     public func start(waitForAccessibility: Bool) throws {
-        guard let acquired = SingleInstanceLock() else {
-            throw DaemonHostError.alreadyRunning(MacapePaths.lockPath)
+        guard let acquired = SingleInstanceLock(path: lockPath) else {
+            throw DaemonHostError.alreadyRunning(lockPath)
         }
         lock = acquired
-
-        let (loadedConfig, _, _) = Config.load(from: configPath)
-        config = loadedConfig
-
+        config = Config.load(from: configPath).config
         Poster.refreshLayout()
-
         installLifecycleObservers()
         installConfigWatcher()
 
-        if !waitForAccessibility || AXIsProcessTrusted() {
-            do {
-                try startEngine()
-            } catch {
-                if !waitForAccessibility {
-                    stop()
-                    throw error
-                }
-                scheduleRetry()
-            }
+        if waitForAccessibility {
+            if !tryStartEngine() { scheduleRetry() }
         } else {
-            scheduleRetry()
+            do { try startEngine() } catch { stop(); throw error }
         }
-
-        onStatusChange?(currentStatus)
+        statusContinuation.yield(currentStatus)
     }
 
     public func stop() {
-        retryTimer?.cancel()
-        retryTimer = nil
-        configWatchSource?.cancel()
-        configWatchSource = nil
+        retryTask?.cancel(); retryTask = nil
+        lifecycleTasks.forEach { $0.cancel() }; lifecycleTasks.removeAll()
+        configWatchSource?.cancel(); configWatchSource = nil
         pauses.removeAll()
-        retrySeconds = 1
-        removeLifecycleObservers()
-        engine?.stop()
-        engine = nil
-        lock?.release()
-        lock = nil
+        engine?.stop(); engine = nil
+        lock?.release(); lock = nil
+        statusContinuation.finish()
     }
 
-    public func recoverFromPanic() {
-        guard let engine, engine.status.pausedByPanic else { return }
-        engine.setEnabled(true)
+    public func setEnabled(_ enabled: Bool) {
+        if enabled {
+            if let engine { engine.setEnabled(true) } else { refresh() }
+        } else {
+            engine?.setEnabled(false)
+        }
+    }
+
+    public func restart() {
+        guard lock != nil else { return }
+        retryTask?.cancel(); retryTask = nil
+        pauses.removeAll()
+        engine?.stop(); engine = nil
+        config = Config.load(from: configPath).config
+        Poster.refreshLayout()
+        if !tryStartEngine() {
+            statusContinuation.yield(currentStatus)
+            scheduleRetry()
+        }
     }
 
     public var currentStatus: EngineStatus {
         if let engine { return engine.status }
-        var state = EngineStatus(enabled: false, accessibilityTrusted: AXIsProcessTrusted())
+        var state = EngineStatus(enabled: false, accessibilityTrusted: trustCheck())
         state.starting = lock != nil
         state.tapAvailable = false
         return state
     }
 
     private func startEngine() throws {
-        engine = try Engine.start(config: config, onStatusChange: onStatusChange)
-        retryTimer?.cancel()
-        retryTimer = nil
-        retrySeconds = 1
+        let continuation = statusContinuation
+        engine = try Engine.start(config: config) { continuation.yield($0) }
+        retryTask?.cancel(); retryTask = nil
+    }
+
+    @discardableResult
+    private func tryStartEngine() -> Bool {
+        guard trustCheck() else { return false }
+        defer { statusContinuation.yield(currentStatus) }
+        do { try startEngine(); return true } catch { return false }
     }
 
     public func refresh() {
         guard lock != nil, pauses.isEmpty else { return }
-        if let engine {
-            engine.refresh()
-        } else if AXIsProcessTrusted() {
-            do {
-                try startEngine()
-                onStatusChange?(currentStatus)
-            } catch {
-                onStatusChange?(currentStatus)
-                scheduleRetry()
-            }
-        } else {
-            scheduleRetry()
-        }
+        if let engine { engine.refresh() } else if !tryStartEngine() { scheduleRetry() }
     }
 
-    // Only while permission or initial tap creation is outstanding. Opening
-    // the menu or switching applications also retries immediately.
     private func scheduleRetry() {
-        guard retryTimer == nil, engine == nil, pauses.isEmpty else { return }
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .seconds(retrySeconds), leeway: .milliseconds(100 * retrySeconds))
-        retrySeconds = min(60, retrySeconds * 2)
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.retryTimer = nil
-            self.refresh()
+        guard retryTask == nil, engine == nil, pauses.isEmpty else { return }
+        retryTask = Task { [weak self, retryBaseDelay] in
+            var delay = retryBaseDelay
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, self.engine == nil, self.pauses.isEmpty else { break }
+                if self.tryStartEngine() { break }
+                delay = min(delay * 2, .seconds(60))
+            }
+            if !Task.isCancelled { self?.retryTask = nil }
         }
-        retryTimer = timer
-        timer.resume()
     }
 
     private func installConfigWatcher() {
@@ -180,78 +181,64 @@ public final class DaemonHost {
         guard desc >= 0 else { return }
 
         let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: desc,
-            eventMask: [.write, .rename],
-            queue: .main
+            fileDescriptor: desc, eventMask: [.write, .rename], queue: .main
         )
         source.setCancelHandler { close(desc) }
         source.setEventHandler { [weak self] in
             guard let self, self.lock != nil else { return }
-            let (newConfig, loaded, errors) = Config.load(from: self.configPath)
+            let result = Config.load(from: self.configPath)
             // Atomic saves can briefly leave the path missing or incomplete.
-            guard loaded, errors.isEmpty, newConfig != self.config else { return }
-            self.config = newConfig
-            self.engine?.applyConfig(newConfig)
+            guard result.loaded, result.errors.isEmpty, result.config != self.config else { return }
+            self.config = result.config
+            self.engine?.applyConfig(result.config)
         }
         source.resume()
         configWatchSource = source
     }
 
+    private func handlePause(_ reason: PauseReason) {
+        guard pauses.insert(reason).inserted, pauses.count == 1 else { return }
+        retryTask?.cancel()
+        retryTask = nil
+        engine?.handleLifecyclePause()
+    }
+
+    private func handleResume(_ reason: PauseReason) {
+        pauses.remove(reason)
+        guard pauses.isEmpty else { return }
+        Poster.refreshLayout()
+        if let engine { engine.handleLifecycleResume() } else { refresh() }
+    }
+
+    private func observe(
+        _ center: NotificationCenter, _ name: Notification.Name, _ handler: @escaping @MainActor () -> Void
+    ) {
+        lifecycleTasks.append(Task { for await _ in center.notifications(named: name) { handler() } })
+    }
+
+    private func observePause(
+        _ center: NotificationCenter, _ reason: PauseReason, _ pause: Notification.Name, _ resume: Notification.Name
+    ) {
+        observe(center, pause) { [weak self] in self?.handlePause(reason) }
+        observe(center, resume) { [weak self] in self?.handleResume(reason) }
+    }
+
     private func installLifecycleObservers() {
         let workspace = NSWorkspace.shared.notificationCenter
         let dist = DistributedNotificationCenter.default()
-
-        // Reasons overlap: waking the display must not resume a locked session.
-        let transitions: [(NotificationCenter, PauseReason, Notification.Name, Notification.Name)] = [
-            (workspace, .sleep, NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification),
-            (workspace, .display, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
-            (workspace, .session, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
-            (dist, .lock, Notification.Name("com.apple.screenIsLocked"), Notification.Name("com.apple.screenIsUnlocked")),
-        ]
-        for (center, reason, pause, resume) in transitions {
-            let pauseToken = center.addObserver(forName: pause, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, self.pauses.insert(reason).inserted, self.pauses.count == 1 else { return }
-                    self.retryTimer?.cancel()
-                    self.retryTimer = nil
-                    self.engine?.handleLifecyclePause()
-                }
-            }
-            let resumeToken = center.addObserver(forName: resume, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.pauses.remove(reason)
-                    guard self.pauses.isEmpty else { return }
-                    Poster.refreshLayout()
-                    if let engine = self.engine { engine.handleLifecycleResume() }
-                    else { self.refresh() }
-                }
-            }
-            observers.append((center, pauseToken))
-            observers.append((center, resumeToken))
-        }
-
-        let active = workspace.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
-        observers.append((workspace, active))
-
-        let layoutToken = dist.addObserver(
-            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
-            object: nil,
-            queue: .main
-        ) { _ in
-            Poster.refreshLayout()
-        }
-        observers.append((dist, layoutToken))
-    }
-
-    private func removeLifecycleObservers() {
-        for (center, token) in observers {
-            center.removeObserver(token)
-        }
-        observers.removeAll()
+        observePause(workspace, .sleep, NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification)
+        observePause(
+            workspace, .display, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification
+        )
+        observePause(
+            workspace, .session,
+            NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification
+        )
+        observePause(
+            dist, .lock, Notification.Name("com.apple.screenIsLocked"), Notification.Name("com.apple.screenIsUnlocked")
+        )
+        observe(workspace, NSWorkspace.didActivateApplicationNotification) { [weak self] in self?.refresh() }
+        let layoutChanged = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
+        observe(dist, layoutChanged) { Poster.refreshLayout() }
     }
 }

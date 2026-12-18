@@ -1,5 +1,6 @@
 import ApplicationServices
 @testable import MacapeCore
+import os
 import XCTest
 
 final class LifecycleTests: XCTestCase {
@@ -51,5 +52,109 @@ final class LifecycleTests: XCTestCase {
         let stamp = mach_absolute_time()
         event.timestamp = stamp
         XCTAssertEqual(event.timestamp, stamp)
+    }
+
+    @MainActor
+    func testDaemonHostRejectsDuplicateLockAndFinishesStatusStream() async {
+        let dir = NSTemporaryDirectory() + "macape-dup-\(UUID().uuidString)"
+        let lockPath = dir + "/macape.lock"
+        let configPath = dir + "/macape.conf"
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+
+        let held = SingleInstanceLock(path: lockPath)
+        XCTAssertNotNil(held)
+        defer { held?.release() }
+
+        let host = DaemonHost(
+            configPath: configPath,
+            lockPath: lockPath,
+            retryBaseDelay: .milliseconds(20),
+            trustCheck: { false }
+        )
+        XCTAssertThrowsError(try host.start(waitForAccessibility: true)) { error in
+            guard case let DaemonHostError.alreadyRunning(path) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(path, lockPath)
+        }
+        host.stop()
+
+        var received = 0
+        for await _ in host.statusUpdates { received += 1 }
+        XCTAssertEqual(received, 0)
+    }
+
+    @MainActor
+    func testDaemonHostStreamsInitialStatusRetriesAndCancelsOnStop() async throws {
+        let dir = NSTemporaryDirectory() + "macape-retry-\(UUID().uuidString)"
+        let lockPath = dir + "/macape.lock"
+        let configPath = dir + "/macape.conf"
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let host = DaemonHost(
+            configPath: configPath,
+            lockPath: lockPath,
+            retryBaseDelay: .milliseconds(20),
+            trustCheck: {
+                checks.withLock { $0 += 1 }
+                return false
+            }
+        )
+        try host.start(waitForAccessibility: true)
+
+        var iterator = host.statusUpdates.makeAsyncIterator()
+        let firstStatus = await iterator.next()
+        let initial = try XCTUnwrap(firstStatus)
+        XCTAssertFalse(initial.accessibilityTrusted)
+        XCTAssertTrue(initial.starting)
+        XCTAssertFalse(initial.tapAvailable)
+
+        let countAtStart = checks.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(100))
+        let countBeforeStop = checks.withLock { $0 }
+        XCTAssertGreaterThanOrEqual(countBeforeStop, countAtStart + 2)
+
+        host.stop()
+        let afterStop = await iterator.next()
+        XCTAssertNil(afterStop)
+
+        let countAtStop = checks.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(checks.withLock { $0 }, countAtStop)
+    }
+
+    @MainActor
+    func testDaemonHostRestartReloadsAndKeepsStatusStreamAlive() async throws {
+        let dir = NSTemporaryDirectory() + "macape-restart-\(UUID().uuidString)"
+        let lockPath = dir + "/macape.lock"
+        let configPath = dir + "/macape.conf"
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+
+        let host = DaemonHost(
+            configPath: configPath,
+            lockPath: lockPath,
+            retryBaseDelay: .milliseconds(50),
+            trustCheck: { false }
+        )
+        try host.start(waitForAccessibility: true)
+
+        var iterator = host.statusUpdates.makeAsyncIterator()
+        let first = await iterator.next()
+        XCTAssertNotNil(first)
+
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try "hold_timeout_ms = 300\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        host.restart()
+
+        let afterRestart = await iterator.next()
+        let status = try XCTUnwrap(afterRestart)
+        XCTAssertFalse(status.accessibilityTrusted)
+        XCTAssertTrue(status.starting)
+        XCTAssertFalse(status.tapAvailable)
+
+        host.stop()
+        let finished = await iterator.next()
+        XCTAssertNil(finished)
     }
 }

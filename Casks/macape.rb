@@ -6,7 +6,7 @@ cask "macape" do
 
   url "https://github.com/jborkowski/macape/releases/download/v#{version}/Macape-v#{version}-darwin-#{arch}.zip"
   name "Macape"
-  desc "QMK-grade home-row modifiers for macOS"
+  desc "Lightweight macOS key remapper"
   homepage "https://github.com/jborkowski/macape"
 
   depends_on macos: ">= :ventura"
@@ -16,9 +16,8 @@ cask "macape" do
   caveats <<~EOS
     1. Open Macape.app and grant Accessibility permission when prompted
        (System Settings -> Privacy & Security -> Accessibility).
-    2. Optionally enable "Open at Login" from the menu bar icon.
-    3. Copy example config if you want custom bindings:
-         mkdir -p ~/.config/macape
-         curl -fsSL https://raw.githubusercontent.com/jborkowski/macape/main/macape.conf.example -o ~/.config/macape/macape.conf
+    2. Control Macape from Spotlight (Cmd+Space):
+       Start Macape, Stop Macape, Restart Macape, Quit Macape,
+       Open Macape Config, Toggle Macape Login.
   EOS
 end

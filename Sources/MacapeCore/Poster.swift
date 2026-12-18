@@ -13,9 +13,8 @@ public enum Poster {
 
     private static let layoutLock = OSAllocatedUnfairLock<LayoutSnapshot?>(initialState: nil)
 
+    @MainActor
     public static func refreshLayout() {
-        // TISCopyCurrentKeyboardLayoutInputSource requires the main thread.
-        guard Thread.isMainThread else { return }
         guard let inputSource = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let rawLayout = TISGetInputSourceProperty(inputSource, kTISPropertyUnicodeKeyLayoutData)
         else {
@@ -35,7 +34,7 @@ public enum Poster {
 
         var snapshot = layoutLock.withLock { $0 }
         if snapshot == nil, Thread.isMainThread {
-            refreshLayout()
+            MainActor.assumeIsolated { refreshLayout() }
             snapshot = layoutLock.withLock { $0 }
         }
         guard let snapshot else { return nil }
@@ -51,16 +50,9 @@ public enum Poster {
         let status = snapshot.data.withUnsafeBytes { ptr -> OSStatus in
             guard let base = ptr.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
             return UCKeyTranslate(
-                base,
-                UInt16(keyCode),
-                UInt16(kUCKeyActionDown),
-                modState,
-                snapshot.keyboardType,
-                UInt32(kUCKeyTranslateNoDeadKeysBit),
-                &deadKeyState,
-                chars.count,
-                &length,
-                &chars
+                base, UInt16(keyCode), UInt16(kUCKeyActionDown), modState,
+                snapshot.keyboardType, UInt32(kUCKeyTranslateNoDeadKeysBit),
+                &deadKeyState, chars.count, &length, &chars
             )
         }
         guard status == noErr, length > 0 else { return nil }
@@ -79,37 +71,33 @@ public enum Poster {
     }
 
     public static func buildEvent(_ out: OutEvent, source: CGEventSource) -> CGEvent? {
+        let keyCode: CGKeyCode
+        let down: Bool
         switch out {
-        case let .key(code, down, flags, machTime):
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return nil }
-            let nativeFlags = event.flags.intersection([.maskNumericPad, .maskSecondaryFn])
-            let combinedFlags = flags.union(nativeFlags)
-            event.flags = combinedFlags
-            applyUnicodeString(to: event, keyCode: code, flags: combinedFlags)
-            event.setIntegerValueField(.eventSourceUserData, value: syntheticMarker)
-            if let machTime { event.timestamp = machTime }
-            return event
-
-        case let .flagsChanged(modifier, down, flags, machTime):
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: modifier.keyCode, keyDown: down) else {
-                return nil
-            }
+        case let .key(code, isDown, _, _): (keyCode, down) = (code, isDown)
+        case let .flagsChanged(modifier, isDown, _, _): (keyCode, down) = (modifier.keyCode, isDown)
+        }
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { return nil }
+        let machTime: UInt64?
+        switch out {
+        case let .key(code, _, flags, time):
+            let combined = flags.union(event.flags.intersection([.maskNumericPad, .maskSecondaryFn]))
+            event.flags = combined
+            applyUnicodeString(to: event, keyCode: code, flags: combined)
+            machTime = time
+        case let .flagsChanged(_, _, flags, time):
             event.type = .flagsChanged
             event.flags = flags
-            event.setIntegerValueField(.eventSourceUserData, value: syntheticMarker)
-            if let machTime { event.timestamp = machTime }
-            return event
+            machTime = time
         }
+        event.setIntegerValueField(.eventSourceUserData, value: syntheticMarker)
+        if let machTime { event.timestamp = machTime }
+        return event
     }
 
     public static func post(_ out: OutEvent, source: CGEventSource, proxy: CGEventTapProxy?) {
         guard let event = buildEvent(out, source: source) else { return }
-        // Replayed events leave in action order, never with raw tick timestamps.
         event.timestamp = DispatchTime.now().uptimeNanoseconds
-        if let proxy {
-            event.tapPostEvent(proxy)
-        } else {
-            event.post(tap: .cghidEventTap)
-        }
+        if let proxy { event.tapPostEvent(proxy) } else { event.post(tap: .cghidEventTap) }
     }
 }

@@ -57,6 +57,10 @@ public enum Modifier: UInt8, CaseIterable, Codable, Sendable, Hashable, Comparab
         self == .leftShift || self == .rightShift
     }
 
+    var isTextModifier: Bool {
+        isShift || self == .leftOption || self == .rightOption
+    }
+
     public static func from(keyCode: CGKeyCode) -> Modifier? {
         switch keyCode {
         case 55: .leftCommand

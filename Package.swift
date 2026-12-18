@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version: 6.0
 import PackageDescription
 
 let package = Package(
@@ -6,28 +6,11 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "MacapeCore", targets: ["MacapeCore"]),
-        .executable(name: "macape", targets: ["macape"]),
-        .executable(name: "macape-bar", targets: ["macape-bar"]),
+        .executable(name: "Macape", targets: ["Macape"])
     ],
     targets: [
-        .target(
-            name: "MacapeCore",
-            path: "Sources/MacapeCore"
-        ),
-        .executableTarget(
-            name: "macape",
-            dependencies: ["MacapeCore"],
-            path: "Sources/macape"
-        ),
-        .executableTarget(
-            name: "macape-bar",
-            dependencies: ["MacapeCore"],
-            path: "Sources/macape-bar"
-        ),
-        .testTarget(
-            name: "MacapeCoreTests",
-            dependencies: ["MacapeCore"],
-            path: "Tests/MacapeCoreTests"
-        ),
+        .target(name: "MacapeCore", path: "Sources/MacapeCore"),
+        .executableTarget(name: "Macape", dependencies: ["MacapeCore"], path: "Sources/Macape"),
+        .testTarget(name: "MacapeCoreTests", dependencies: ["MacapeCore"], path: "Tests/MacapeCoreTests")
     ]
 )

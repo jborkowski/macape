@@ -44,6 +44,7 @@ final class PosterTests: XCTestCase {
         XCTAssertEqual(up.type, .keyUp)
     }
 
+    @MainActor
     func testBuildShiftedKeyEventSetsUppercaseUnicodeString() throws {
         Poster.refreshLayout()
         let source = try XCTUnwrap(Poster.makeSource())

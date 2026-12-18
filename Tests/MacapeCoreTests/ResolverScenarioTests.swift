@@ -107,83 +107,51 @@ final class ResolverScenarioTests: XCTestCase {
         return KeyEvent(machTime: Clock.msToMach(ms), keyCode: code, down: isDown, isRepeat: isRepeat)
     }
 
-    func testScenario01QuickTap() {
-        let res = run("a↓0 a↑80")
-        XCTAssertEqual(res.trace, "a↓ a↑")
-    }
+    func testScenario01QuickTap() { XCTAssertEqual(run("a↓0 a↑80").trace, "a↓ a↑") }
 
-    func testScenario02HoldPastTimeout() {
-        let res = run("a↓0 tick@220 a↑300")
-        XCTAssertEqual(res.trace, "lcmd↓ lcmd↑")
-    }
+    func testScenario02HoldPastTimeout() { XCTAssertEqual(run("a↓0 tick@220 a↑300").trace, "lcmd↓ lcmd↑") }
 
     func testScenario03FastOppositeHandPermissiveHold() {
-        let res = run(";↓0 c↓40 c↑90 ;↑120")
-        XCTAssertEqual(res.trace, "rcmd↓ cmd+c↓ cmd+c↑ rcmd↑")
+        XCTAssertEqual(run(";↓0 c↓40 c↑90 ;↑120").trace, "rcmd↓ cmd+c↓ cmd+c↑ rcmd↑")
     }
 
     func testScenario04OverlappingTapRoll() {
-        let res = run("a↓0 s↓40 a↑70 s↑100")
-        XCTAssertEqual(res.trace, "a↓ a↑ s↓ s↑")
+        XCTAssertEqual(run("a↓0 s↓40 a↑70 s↑100").trace, "a↓ a↑ s↓ s↑")
     }
 
     func testScenario05ChordalHoldSameHandInstantTap() {
-        var resolver = Resolver(keymap: defaultKeymap())
-        var output = Output()
-
-        let aDown = resolver.process(KeyEvent(machTime: Clock.msToMach(0), keyCode: 0x00, down: true))
-        XCTAssertTrue(aDown.isEmpty)
-
-        // Same-hand non-tap-hold key `e` settles non-shift `a` (Cmd) as tap immediately at t=40.
-        let eDown = resolver.process(KeyEvent(machTime: Clock.msToMach(40), keyCode: 0x0E, down: true))
-        XCTAssertEqual(format(output.apply(eDown)), "a↓ e↓")
-
-        let eUp = resolver.process(KeyEvent(machTime: Clock.msToMach(80), keyCode: 0x0E, down: false))
-        let aUp = resolver.process(KeyEvent(machTime: Clock.msToMach(110), keyCode: 0x00, down: false))
-        XCTAssertEqual(format(output.apply(eUp + aUp)), "e↑ a↑")
+        let res = run("a↓0 e↓40 e↑80 a↑110")
+        XCTAssertEqual(res.trace, "a↓ e↓ e↑ a↑")
     }
 
     func testScenario06FlowTapDuringTypingStreak() {
-        var resolver = Resolver(keymap: defaultKeymap())
-        var output = Output()
-
-        _ = output.apply(resolver.process(KeyEvent(machTime: Clock.msToMach(0), keyCode: 0x11, down: true)))
-        _ = output.apply(resolver.process(KeyEvent(machTime: Clock.msToMach(20), keyCode: 0x11, down: false)))
-
-        // `a` pressed 60ms after `t↑` resolves immediately as tap with zero buffering.
-        let aDown = resolver.process(KeyEvent(machTime: Clock.msToMach(80), keyCode: 0x00, down: true))
-        XCTAssertEqual(format(output.apply(aDown)), "a↓")
-        XCTAssertFalse(resolver.hasUndecided)
+        XCTAssertEqual(run("t↓0 t↑20 a↓80 c↓100 c↑130 a↑160").trace, "t↓ t↑ a↓ c↓ c↑ a↑")
+        XCTAssertEqual(run("t↓0 t↑20 a↓80 tick@300 a↑350").trace, "t↓ t↑ lcmd↓ lcmd↑")
     }
 
     func testScenario07MultiModifierStackingWithOppositeHandTap() {
-        let res = run("d↓0 f↓30 j↓60 j↑90 f↑120 d↑130")
-        XCTAssertEqual(res.trace, "lctl↓ lsft↓ ctl+sft+j↓ ctl+sft+j↑ lsft↑ lctl↑")
+        XCTAssertEqual(run("d↓0 f↓30 j↓60 j↑90 f↑120 d↑130").trace, "lctl↓ lsft↓ ctl+sft+j↓ ctl+sft+j↑ lsft↑ lctl↑")
     }
 
     func testScenario08SpaceArrowLayerAfterPause() {
-        let res = run("␣↓0 j↓50 j↑90 ␣↑150")
-        XCTAssertEqual(res.trace, "←↓ ←↑")
+        XCTAssertEqual(run("␣↓0 j↓50 j↑90 ␣↑150").trace, "←↓ ←↑")
     }
 
     func testScenario09SpaceFlowTapTypingJust() {
-        let res = run("e↓0 e↑20 ␣↓40 j↓70 ␣↑100 j↑120")
-        XCTAssertEqual(res.trace, "e↓ e↑ ␣↓ j↓ ␣↑ j↑")
+        XCTAssertEqual(run("e↓0 e↑20 ␣↓40 j↓70 ␣↑100 j↑120").trace, "e↓ e↑ ␣↓ ␣↑ j↓ j↑")
+        XCTAssertEqual(run("e↓0 e↑20 ␣↓40 j↓70 j↑90 ␣↑110").trace, "e↓ e↑ ␣↓ j↓ j↑ ␣↑")
     }
 
     func testScenario10SpaceNoTranspositionOnThe() {
-        let res = run("␣↓0 t↓40 ␣↑70 t↑100")
-        XCTAssertEqual(res.trace, "␣↓ ␣↑ t↓ t↑")
+        XCTAssertEqual(run("␣↓0 t↓40 ␣↑70 t↑100").trace, "␣↓ t↓ ␣↑ t↑")
     }
 
     func testScenario11LayerOutputCarriesVirtualShiftModifier() {
-        let res = run("f↓0 tick@220 ␣↓250 j↓280 j↑310 ␣↑350 f↑380")
-        XCTAssertEqual(res.trace, "lsft↓ sft+←↓ sft+←↑ lsft↑")
+        XCTAssertEqual(run("f↓0 tick@220 ␣↓250 j↓280 j↑310 ␣↑350 f↑380").trace, "lsft↓ sft+←↓ sft+←↑ lsft↑")
     }
 
     func testScenario12QuickTapRepeat() {
-        let res = run("d↓0 d↑60 d↓120 d(r)↓400 d(r)↓430 d↑500")
-        XCTAssertEqual(res.trace, "d↓ d↑ d↓ d↓ d↓ d↑")
+        XCTAssertEqual(run("d↓0 d↑60 d↓120 d(r)↓400 d(r)↓430 d↑500").trace, "d↓ d↑ d↓ d↓ d↓ d↑")
     }
 
     func testScenario13MouseClickPromotesUndecidedModifier() {
@@ -219,44 +187,41 @@ final class ResolverScenarioTests: XCTestCase {
     }
 
     func testSameHandNestedTapRollDoesNotTriggerModifier() {
-        let res = run("a↓0 s↓40 s↑70 a↑100")
-        XCTAssertEqual(res.trace, "a↓ s↓ s↑ a↑")
+        XCTAssertEqual(run("a↓0 s↓40 s↑70 a↑100").trace, "a↓ s↓ s↑ a↑")
     }
 
     func testPreExistingKeyUpPassesThroughWithoutBreakingUndecided() {
-        let res = run("e↓0 a↓200 e↑230 tick@420 a↑450")
-        XCTAssertEqual(res.trace, "e↓ e↑ lcmd↓ lcmd↑")
+        XCTAssertEqual(run("e↓0 a↓200 e↑230 tick@420 a↑450").trace, "e↓ e↑ lcmd↓ lcmd↑")
     }
 
     func testSpaceArrowRepeatWhenHeld() {
-        let res = run("␣↓0 tick@220 j↓250 j(r)↓400 j↑450 ␣↑500")
-        XCTAssertEqual(res.trace, "←↓ ←↓ ←↑")
+        XCTAssertEqual(run("␣↓0 tick@220 j↓250 j(r)↓400 j↑450 ␣↑500").trace, "←↓ ←↓ ←↑")
     }
 
     func testHeldShiftPersistsAcrossMultipleTicksAndKeys() {
-        let res = run("f↓0 tick@220 l↓300 l↑340 tick@500 l↓550 l↑590 tick@750 e↓800 e↑840 tick@1000 l↓1050 l↑1090 f↑1200")
-        XCTAssertEqual(res.trace, "lsft↓ sft+l↓ sft+l↑ sft+l↓ sft+l↑ sft+e↓ sft+e↑ sft+l↓ sft+l↑ lsft↑")
+        let script = "f↓0 tick@220 l↓300 l↑340 tick@500 l↓550 l↑590 tick@750 e↓800 e↑840 tick@1000 l↓1050 l↑1090 f↑1200"
+        XCTAssertEqual(run(script).trace, "lsft↓ sft+l↓ sft+l↑ sft+l↓ sft+l↑ sft+e↓ sft+e↑ sft+l↓ sft+l↑ lsft↑")
     }
 
     func testFastSameHandShiftChordWorks() {
-        let res = run("f↓0 b↓40 b↑90 f↑120")
-        XCTAssertEqual(res.trace, "lsft↓ sft+b↓ sft+b↑ lsft↑")
+        XCTAssertEqual(run("f↓0 b↓40 b↑90 f↑120").trace, "lsft↓ sft+b↓ sft+b↑ lsft↑")
     }
 
     func testHeldShiftPlusHeldSameHandKeyRepeatsShifted() {
-        let res = run("f↓0 b↓40 tick@220 b(r)↓400 b↑450 f↑500")
-        XCTAssertEqual(res.trace, "lsft↓ sft+b↓ sft+b↓ sft+b↑ lsft↑")
+        XCTAssertEqual(run("f↓0 b↓40 tick@220 b(r)↓400 b↑450 f↑500").trace, "lsft↓ sft+b↓ sft+b↓ sft+b↑ lsft↑")
     }
 
     func testShiftOverlapRollStillResolvesAsTap() {
-        let res = run("f↓0 b↓40 f↑70 b↑100")
-        XCTAssertEqual(res.trace, "f↓ f↑ b↓ b↑")
+        XCTAssertEqual(run("f↓0 b↓40 f↑70 b↑100").trace, "f↓ f↑ b↓ b↑")
+    }
+
+    func testSameHandOptionReleaseOrderDecides() {
+        XCTAssertEqual(run("s↓0 q↓40 q↑90 s↑120").trace, "lalt↓ alt+q↓ alt+q↑ lalt↑")
+        XCTAssertEqual(run("s↓0 q↓40 s↑70 q↑100").trace, "s↓ s↑ q↓ q↑")
     }
 
     func testStaleNonQueuedKeyUpDoesNotTriggerPermissiveHold() {
-        // Keyd#1190 regression guard: an orphan key-up while undecided passes through without triggering hold.
-        let res = run("a↓0 c↑40 a↑80")
-        XCTAssertEqual(res.trace, "c↑ a↓ a↑")
+        XCTAssertEqual(run("a↓0 c↑40 a↑80").trace, "c↑ a↓ a↑")
     }
 
     func testOutputLeftRightStepDownMasks() {

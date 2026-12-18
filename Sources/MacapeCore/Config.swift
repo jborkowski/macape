@@ -15,14 +15,8 @@ public struct Mapping: Sendable, Equatable {
 
 public struct SwapConfig: Sendable, Equatable {
     public var mappings: [CGKeyCode: CGKeyCode]
-
     public static let empty = SwapConfig(mappings: [:])
-
-    public init(mappings: [CGKeyCode: CGKeyCode]) {
-        self.mappings = mappings
-    }
-
-    public var enabled: Bool { !mappings.isEmpty }
+    public init(mappings: [CGKeyCode: CGKeyCode]) { self.mappings = mappings }
 }
 
 public struct LayerConfig: Sendable, Equatable {
@@ -31,12 +25,7 @@ public struct LayerConfig: Sendable, Equatable {
 
     public static let `default` = LayerConfig(
         holdKeyCode: 49,
-        mappings: [
-            38: 123, // j -> left
-            40: 125, // k -> down
-            37: 126, // l -> up
-            41: 124, // ; -> right
-        ]
+        mappings: [38: 123, 40: 125, 37: 126, 41: 124]
     )
 
     public init(holdKeyCode: CGKeyCode, mappings: [CGKeyCode: CGKeyCode]) {
@@ -48,6 +37,12 @@ public struct LayerConfig: Sendable, Equatable {
 }
 
 public struct Config: Sendable, Equatable {
+    public struct LoadResult: Sendable, Equatable {
+        public let config: Config
+        public let loaded: Bool
+        public let errors: [String]
+    }
+
     public var holdTimeoutMs: Int
     public var priorIdleMs: Int
     public var quickTapMs: Int
@@ -71,7 +66,7 @@ public struct Config: Sendable, Equatable {
             Mapping(keyCode: 0x26, modifier: .rightShift),
             Mapping(keyCode: 0x28, modifier: .rightControl),
             Mapping(keyCode: 0x25, modifier: .rightOption),
-            Mapping(keyCode: 0x29, modifier: .rightCommand),
+            Mapping(keyCode: 0x29, modifier: .rightCommand)
         ],
         layer: .default,
         swaps: .empty
@@ -97,17 +92,54 @@ public struct Config: Sendable, Equatable {
         self.swaps = swaps
     }
 
-    public func holdTimeout(for mapping: Mapping) -> Int {
-        mapping.holdTimeoutMs ?? holdTimeoutMs
-    }
+    public func holdTimeout(for mapping: Mapping) -> Int { mapping.holdTimeoutMs ?? holdTimeoutMs }
 
     public var resolverConfig: ResolverConfig {
         ResolverConfig(
-            priorIdleMs: priorIdleMs,
-            quickTapMs: quickTapMs,
-            chordalHold: chordalHold,
-            maxModifierHoldMs: maxModifierHoldMs
+            priorIdleMs: priorIdleMs, quickTapMs: quickTapMs,
+            chordalHold: chordalHold, maxModifierHoldMs: maxModifierHoldMs
         )
+    }
+
+    public func render() -> String {
+        var lines = [
+            "hold_timeout_ms = \(holdTimeoutMs)",
+            "prior_idle_ms = \(priorIdleMs)",
+            "quick_tap_ms = \(quickTapMs)",
+            "chordal_hold = \(chordalHold)",
+            "max_modifier_hold_ms = \(maxModifierHoldMs)",
+            ""
+        ]
+        for mapping in mappings {
+            let modName = Self.modifierNames[mapping.modifier] ?? "lcmd"
+            let suffix = mapping.holdTimeoutMs.map { " \($0)" } ?? ""
+            lines.append("\(Self.keyName(for: mapping.keyCode)) = \(modName)\(suffix)")
+        }
+        if layer.enabled {
+            lines.append(contentsOf: ["", "[layer space]", "hold = \(Self.keyName(for: layer.holdKeyCode))"])
+            Self.appendPairs(layer.mappings, to: &lines)
+        }
+        if !swaps.mappings.isEmpty {
+            lines.append(contentsOf: ["", "[swap]"])
+            Self.appendPairs(swaps.mappings, to: &lines)
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func appendPairs(_ pairs: [CGKeyCode: CGKeyCode], to lines: inout [String]) {
+        for src in pairs.keys.sorted() {
+            if let dst = pairs[src] { lines.append("\(keyName(for: src)) = \(keyName(for: dst))") }
+        }
+    }
+
+    @discardableResult
+    public static func ensureFile(at path: String) -> String {
+        if !FileManager.default.fileExists(atPath: path) {
+            let dir = (path as NSString).deletingLastPathComponent
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? Config.defaults.render().write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        return path
     }
 
     private static let keycaps: [String: CGKeyCode] = [
@@ -119,14 +151,10 @@ public struct Config: Sendable, Equatable {
         ";": 0x29, "'": 0x27, ",": 0x2B, ".": 0x2F, "/": 0x2C,
         "[": 0x21, "]": 0x1E, "\\": 0x2A, "-": 0x1B, "=": 0x18, "`": 0x32,
         "left": 123, "right": 124, "down": 125, "up": 126,
-        "escape": 53, "esc": 53,
-        "caps_lock": 57, "capslock": 57,
+        "escape": 53, "esc": 53, "caps_lock": 57, "capslock": 57,
         "tab": 48, "return": 36, "enter": 36, "delete": 51, "backspace": 51,
-        "left_command": 55, "right_command": 54,
-        "left_control": 59, "right_control": 62,
-        "left_option": 58, "right_option": 61,
-        "left_shift": 56, "right_shift": 60,
-        "fn": 63,
+        "left_command": 55, "right_command": 54, "left_control": 59, "right_control": 62,
+        "left_option": 58, "right_option": 61, "left_shift": 56, "right_shift": 60, "fn": 63
     ]
 
     private static let modifiers: [String: Modifier] = [
@@ -137,14 +165,30 @@ public struct Config: Sendable, Equatable {
         "lctl": .leftControl, "ctl": .leftControl, "ctrl": .leftControl, "control": .leftControl,
         "rctl": .rightControl,
         "lsft": .leftShift, "sft": .leftShift, "shift": .leftShift,
-        "rsft": .rightShift,
+        "rsft": .rightShift
     ]
+
+    private static let modifierNames: [Modifier: String] = [
+        .leftCommand: "lcmd", .rightCommand: "rcmd",
+        .leftOption: "lalt", .rightOption: "ralt",
+        .leftControl: "lctl", .rightControl: "rctl",
+        .leftShift: "lsft", .rightShift: "rsft"
+    ]
+
+    private static let aliasedKeyNames: [CGKeyCode: String] = [
+        53: "escape", 57: "caps_lock", 36: "return", 51: "backspace"
+    ]
+
+    private static func keyName(for keyCode: CGKeyCode) -> String {
+        aliasedKeyNames[keyCode] ?? keycaps.first { $0.value == keyCode }?.key ?? "0x\(String(keyCode, radix: 16))"
+    }
 
     private struct Builder {
         var config = Config.defaults
         var mappings: [Mapping] = []
+        var hasLayerSection = false
         var layerHold: CGKeyCode = LayerConfig.default.holdKeyCode
-        var layerMappings: [CGKeyCode: CGKeyCode] = LayerConfig.default.mappings
+        var layerMappings: [CGKeyCode: CGKeyCode] = [:]
         var swapMappings: [CGKeyCode: CGKeyCode] = [:]
         var errors: [String] = []
         let path: String
@@ -155,42 +199,43 @@ public struct Config: Sendable, Equatable {
             MacapeLog.err("macape: \(msg)")
         }
 
+        private mutating func parsePair(
+            key: String, val: String, lineNo: Int, kind: String
+        ) -> (CGKeyCode, CGKeyCode)? {
+            guard let src = Config.keycaps[key], let dst = Config.keycaps[val] else {
+                warn(lineNo, "unknown \(kind) mapping '\(key) = \(val)'")
+                return nil
+            }
+            return (src, dst)
+        }
+
         mutating func parseLayer(key: String, val: String, lineNo: Int) {
             if key == "hold" {
-                if let kc = Config.keycaps[val] { layerHold = kc } else { warn(lineNo, "unknown layer hold key '\(val)'") }
+                guard let code = Config.keycaps[val] else { warn(lineNo, "unknown layer hold key '\(val)'"); return }
+                layerHold = code
                 return
             }
-            guard let src = Config.keycaps[key], let dst = Config.keycaps[val] else {
-                warn(lineNo, "unknown layer mapping '\(key) = \(val)'")
-                return
+            if let (src, dst) = parsePair(key: key, val: val, lineNo: lineNo, kind: "layer") {
+                layerMappings[src] = dst
             }
-            layerMappings[src] = dst
         }
 
         mutating func parseSwap(key: String, val: String, lineNo: Int) {
-            guard let src = Config.keycaps[key], let dst = Config.keycaps[val] else {
-                warn(lineNo, "unknown swap mapping '\(key) = \(val)'")
-                return
+            if let (src, dst) = parsePair(key: key, val: val, lineNo: lineNo, kind: "swap") {
+                swapMappings[src] = dst
             }
-            swapMappings[src] = dst
         }
 
         mutating func parseRoot(key: String, val: String, lineNo: Int) {
+            let positive = Int(val).flatMap { $0 > 0 ? $0 : nil }
+            let nonNegative = Int(val).flatMap { $0 >= 0 ? $0 : nil }
             switch key {
-            case "hold_timeout_ms":
-                if let value = Int(val), value > 0 { config.holdTimeoutMs = value }
-            case "prior_idle_ms":
-                if let value = Int(val), value >= 0 { config.priorIdleMs = value }
-            case "quick_tap_ms":
-                if let value = Int(val), value >= 0 { config.quickTapMs = value }
-            case "chordal_hold":
-                if let flag = Config.parseBool(val) { config.chordalHold = flag }
-            case "max_modifier_hold_ms":
-                if let value = Int(val), value > 0 { config.maxModifierHoldMs = value }
-            case "tap_timeout_ms", "tcp_port":
-                warn(lineNo, "\(key) is deprecated and ignored")
-            default:
-                parseMapping(key: key, val: val, lineNo: lineNo)
+            case "hold_timeout_ms": positive.map { config.holdTimeoutMs = $0 }
+            case "prior_idle_ms": nonNegative.map { config.priorIdleMs = $0 }
+            case "quick_tap_ms": nonNegative.map { config.quickTapMs = $0 }
+            case "chordal_hold": Config.parseBool(val).map { config.chordalHold = $0 }
+            case "max_modifier_hold_ms": positive.map { config.maxModifierHoldMs = $0 }
+            default: parseMapping(key: key, val: val, lineNo: lineNo)
             }
         }
 
@@ -202,38 +247,36 @@ public struct Config: Sendable, Equatable {
                 return
             }
             let perHold = parts.count > 1 ? Int(parts[1]).flatMap { $0 > 0 ? $0 : nil } : nil
-            if parts.count > 2 { warn(lineNo, "per-key tap timeout is deprecated and ignored") }
             mappings.append(Mapping(keyCode: keyCode, modifier: mod, holdTimeoutMs: perHold))
         }
 
-        func build() -> (Config, Bool, [String]) {
+        func build() -> LoadResult {
             var final = config
             final.mappings = mappings.isEmpty ? Config.defaults.mappings : mappings
-            final.layer = LayerConfig(holdKeyCode: layerHold, mappings: layerMappings)
+            final.layer = hasLayerSection ? LayerConfig(holdKeyCode: layerHold, mappings: layerMappings) : .default
             final.swaps = SwapConfig(mappings: swapMappings)
-            return (final, true, errors)
+            return LoadResult(config: final, loaded: true, errors: errors)
         }
     }
 
-    public static func load(from path: String) -> (Config, Bool, [String]) {
+    public static func load(from path: String) -> LoadResult {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
-            return (.defaults, false, [])
+            return LoadResult(config: .defaults, loaded: false, errors: [])
         }
         var builder = Builder(path: path)
         var section: String?
 
         for (offset, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             let lineNo = offset + 1
-            let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
             if trimmed.hasPrefix("["), trimmed.hasSuffix("]") {
                 section = trimmed.dropFirst().dropLast().trimmingCharacters(in: .whitespaces).lowercased()
+                if section == "layer space" || section == "layer" { builder.hasLayerSection = true }
                 continue
             }
-            guard let eqIdx = trimmed.firstIndex(of: "=") else {
-                builder.warn(lineNo, "missing '='")
-                continue
-            }
+            guard let eqIdx = trimmed.firstIndex(of: "=") else { builder.warn(lineNo, "missing '='"); continue }
             let key = trimmed[..<eqIdx].trimmingCharacters(in: .whitespaces).lowercased()
             let val = trimmed[trimmed.index(after: eqIdx)...].trimmingCharacters(in: .whitespaces).lowercased()
 
@@ -254,12 +297,5 @@ public struct Config: Sendable, Equatable {
         case "false", "0", "no": false
         default: nil
         }
-    }
-
-    public static func keyName(for keyCode: CGKeyCode) -> String {
-        for (name, code) in keycaps where code == keyCode {
-            return name
-        }
-        return "0x\(String(keyCode, radix: 16))"
     }
 }
