@@ -166,4 +166,42 @@ final class LifecycleTests: XCTestCase {
         let finished = await iterator.next()
         XCTAssertNil(finished)
     }
+
+    @MainActor
+    func testDaemonHostReloadsSymlinkedConfigOnTargetEdit() async throws {
+        let root = NSTemporaryDirectory() + "macape-symlink-\(UUID().uuidString)"
+        let linkDir = root + "/link"
+        let targetDir = root + "/target"
+        let linkPath = linkDir + "/macape.conf"
+        let targetPath = targetDir + "/macape.conf"
+        let lockPath = root + "/macape.lock"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+
+        try FileManager.default.createDirectory(atPath: linkDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: targetDir, withIntermediateDirectories: true)
+        try "hold_timeout_ms = 220\n".write(toFile: targetPath, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: targetPath)
+
+        let host = DaemonHost(
+            configPath: linkPath,
+            lockPath: lockPath,
+            retryBaseDelay: .seconds(60),
+            trustCheck: { false }
+        )
+        try host.start(waitForAccessibility: true)
+        defer { host.stop() }
+        XCTAssertTrue(host.configErrors.isEmpty)
+
+        try "bogus_key = bad\n".write(toFile: targetPath, atomically: true, encoding: .utf8)
+        for _ in 0 ..< 25 where host.configErrors.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(host.configErrors.isEmpty)
+
+        try "hold_timeout_ms = 250\n".write(toFile: targetPath, atomically: true, encoding: .utf8)
+        for _ in 0 ..< 25 where !host.configErrors.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(host.configErrors.isEmpty)
+    }
 }

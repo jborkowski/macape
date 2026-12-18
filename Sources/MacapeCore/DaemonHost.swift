@@ -63,7 +63,7 @@ public final class DaemonHost {
     private var engine: Engine?
     private var retryTask: Task<Void, Never>?
     private var lifecycleTasks: [Task<Void, Never>] = []
-    private var configWatchSource: DispatchSourceFileSystemObject?
+    private var configWatchSources: [DispatchSourceFileSystemObject] = []
     private var pauses: Set<PauseReason> = []
 
     public convenience init(configPath: String = MacapePaths.defaultConfigPath) {
@@ -109,7 +109,7 @@ public final class DaemonHost {
     public func stop() {
         retryTask?.cancel(); retryTask = nil
         lifecycleTasks.forEach { $0.cancel() }; lifecycleTasks.removeAll()
-        configWatchSource?.cancel(); configWatchSource = nil
+        configWatchSources.forEach { $0.cancel() }; configWatchSources.removeAll()
         pauses.removeAll()
         engine?.stop(); engine = nil
         lock?.release(); lock = nil
@@ -180,11 +180,18 @@ public final class DaemonHost {
     }
 
     private func installConfigWatcher() {
-        let dir = (configPath as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let parent = (configPath as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+        let linkDir = URL(fileURLWithPath: parent).resolvingSymlinksInPath().path
+        let targetDir = URL(fileURLWithPath: configPath).resolvingSymlinksInPath()
+            .deletingLastPathComponent().path
+        watchDirectory(linkDir)
+        if targetDir != linkDir { watchDirectory(targetDir) }
+    }
+
+    private func watchDirectory(_ dir: String) {
         let desc = open(dir, O_EVTONLY)
         guard desc >= 0 else { return }
-
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: desc, eventMask: [.write, .rename], queue: .main
         )
@@ -200,7 +207,7 @@ public final class DaemonHost {
             self.engine?.applyConfig(result.config)
         }
         source.resume()
-        configWatchSource = source
+        configWatchSources.append(source)
     }
 
     private func handlePause(_ reason: PauseReason) {
