@@ -197,3 +197,54 @@ publish *args:
 
     gh release upload "$TAG" "$APP_ZIP" "$APP_ZIP.sha256" --clobber
     echo "==> Done: https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner)/releases/tag/${TAG}"
+
+release version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ver="{{version}}"
+    ver="${ver#v}"
+    [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: invalid version '$ver' (expected X.Y.Z)" >&2; exit 2; }
+    tag="v${ver}"
+
+    git diff --quiet && git diff --cached --quiet \
+        || { echo "error: working tree is dirty; commit changes first" >&2; exit 1; }
+    ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null \
+        || { echo "error: tag ${tag} already exists locally" >&2; exit 1; }
+    ! git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1 \
+        || { echo "error: tag ${tag} already exists on origin" >&2; exit 1; }
+
+    notes_file="$(mktemp "${TMPDIR:-/tmp}/macape-notes.XXXXXX")"
+    trap 'rm -f "$notes_file"' EXIT
+    python3 - "$tag" "$(date +%Y-%m-%d)" "$notes_file" <<'PY'
+    import re, sys
+    tag, today, notes_path = sys.argv[1:4]
+    text = open("CHANGELOG.md", encoding="utf-8").read()
+    m = re.search(r"(?m)^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", text, re.S)
+    assert m, "error: ## [Unreleased] section missing in CHANGELOG.md"
+    notes = m.group(1).strip()
+    if not notes:
+        sys.exit("error: ## [Unreleased] in CHANGELOG.md is empty")
+    open(notes_path, "w", encoding="utf-8").write(notes + "\n")
+    replacement = f"## [Unreleased]\n\n## [{tag}] - {today}\n\n{notes}\n\n"
+    updated = text[:m.start()] + replacement + text[m.end():].lstrip("\n")
+    open("CHANGELOG.md", "w", encoding="utf-8").write(updated)
+    PY
+
+    just test
+    swiftlint lint --quiet Sources Tests
+
+    python3 - "$ver" <<'PY'
+    import re, sys
+    ver = sys.argv[1]
+    cask = open("Casks/macape.rb", encoding="utf-8").read()
+    updated, count = re.subn(r'(^\s*version\s+)"[^"]+"', rf'\1"{ver}"', cask, count=1, flags=re.M)
+    assert count == 1, "error: version line missing in Casks/macape.rb"
+    open("Casks/macape.rb", "w", encoding="utf-8").write(updated)
+    PY
+
+    git add CHANGELOG.md Casks/macape.rb
+    git commit -m "release: ${tag}"
+    git tag "$tag"
+    git push origin main "$tag"
+    just publish --create --skip-tests --notes-file "$notes_file" "$tag"
+    gh release view "$tag"
